@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>연구실 논문 실적 추출기</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 24px; color: #111827; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; align-items: end; }
+    label { display: flex; flex-direction: column; font-size: 13px; gap: 4px; }
+    input, select, button { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; }
+    button { cursor: pointer; background: #0f172a; color: #fff; border: none; }
+    button.secondary { background: #e2e8f0; color: #0f172a; }
+    .cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 6px; padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 14px; }
+    .cols label { flex-direction: row; align-items: center; gap: 6px; cursor: pointer; }
+    .table-wrap { overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; max-height: 460px; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; white-space: nowrap; text-align: left; }
+    th { position: sticky; top: 0; background: #f1f5f9; z-index: 1; }
+    .meta { font-size: 13px; color: #475569; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <h1>연구실 논문 실적·참고문헌 추출기</h1>
+
+  <div class="row">
+    <label>시작 연도 <input id="yearFrom" type="number" placeholder="2020" style="width:100px" /></label>
+    <label>종료 연도 <input id="yearTo" type="number" placeholder="2026" style="width:100px" /></label>
+    <label>학술지구분
+      <select id="journalType">
+        <option value="">전체</option>
+        <option value="SCI(E)">SCI(E)</option>
+        <option value="KCI">KCI</option>
+        <option value="SCOPUS">SCOPUS</option>
+        <option value="ESCI">ESCI</option>
+      </select>
+    </label>
+    <label>검색어(제목/저자/사사번호/DOI)
+      <input id="keyword" type="text" placeholder="예: NRF-2025 또는 교수명" style="width:240px" />
+    </label>
+    <button id="resetBtn" class="secondary" type="button">필터 초기화</button>
+  </div>
+
+  <div class="row">
+    <label>참고문헌 양식
+      <select id="refStyle">
+        <option value="auto">자동(KCI 국문 / SCI·SCOPUS·ESCI 영문)</option>
+        <option value="kci">KCI 국문 표기</option>
+        <option value="sci">SCI/SCOPUS/ESCI 영문 표기</option>
+      </select>
+    </label>
+    <label style="flex-direction:row;align-items:center;gap:6px;cursor:pointer;">
+      <input id="includeGrant" type="checkbox" checked />
+      사사번호 병기
+    </label>
+  </div>
+
+  <div class="row">
+    <button class="secondary" type="button" onclick="applyPreset('all')">전체 컬럼(24)</button>
+    <button class="secondary" type="button" onclick="applyPreset('ref')">참고문헌 기본</button>
+    <button class="secondary" type="button" onclick="applyPreset('grant')">과제·실적 보고용</button>
+    <button id="csvBtn" type="button">엑셀용 CSV 다운로드</button>
+    <button id="txtTsvBtn" type="button">메모장 TXT (탭 구분)</button>
+    <button id="txtRefBtn" type="button">메모장 TXT (참고문헌 문장)</button>
+  </div>
+
+  <div id="colChecks" class="cols"></div>
+  <div id="status" class="meta"></div>
+
+  <div class="table-wrap">
+    <table>
+      <thead id="thead"></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const COLUMNS = [
+      "발행연도", "학술지구분", "제목", "학술지", "발행처", "게재년월일",
+      "권(호)", "시작페이지", "종료페이지", "ISSN", "DOI", "제1저자",
+      "교신저자", "총 저자", "총 저자 수", "교수님 소속", "교수님 역할",
+      "연구실 참여자", "사사번호_1", "기여율_1", "사사번호_2", "기여율_2",
+      "사사번호_3", "기여율_3"
+    ];
+
+    const PRESETS = {
+      all: COLUMNS,
+      ref: ["제1저자", "발행연도", "제목", "학술지", "권(호)", "시작페이지", "종료페이지", "DOI"],
+      grant: [
+        "발행연도", "학술지구분", "제목", "학술지", "게재년월일", "교수님 역할",
+        "제1저자", "교신저자", "연구실 참여자",
+        "사사번호_1", "기여율_1", "사사번호_2", "기여율_2", "사사번호_3", "기여율_3"
+      ]
+    };
+
+    let papers = [];
+    let selectedCols = new Set(PRESETS.ref);
+
+    function renderColChecks() {
+      const box = document.getElementById("colChecks");
+      box.innerHTML = "";
+      COLUMNS.forEach(col => {
+        const lbl = document.createElement("label");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = selectedCols.has(col);
+        cb.addEventListener("change", () => {
+          if (cb.checked) selectedCols.add(col);
+          else selectedCols.delete(col);
+          renderTable();
+        });
+        lbl.append(cb, col);
+        box.append(lbl);
+      });
+    }
+
+    function applyPreset(name) {
+      selectedCols = new Set(PRESETS[name] || COLUMNS);
+      renderColChecks();
+      renderTable();
+    }
+
+    function getFilteredRows() {
+      const yFrom = Number(document.getElementById("yearFrom").value) || -Infinity;
+      const yTo = Number(document.getElementById("yearTo").value) || Infinity;
+      const jType = document.getElementById("journalType").value;
+      const kw = document.getElementById("keyword").value.trim().toLowerCase();
+
+      return papers.filter(row => {
+        const y = Number(row["발행연도"]);
+        if (!Number.isNaN(y) && (y < yFrom || y > yTo)) return false;
+        if (jType && row["학술지구분"] !== jType) return false;
+        if (kw) {
+          const hay = COLUMNS.map(c => String(row[c] ?? "")).join(" ").toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderTable() {
+      const cols = COLUMNS.filter(c => selectedCols.has(c));
+      const rows = getFilteredRows();
+      document.getElementById("status").textContent = `필터 결과: ${rows.length}편 / 선택 컬럼: ${cols.length}개`;
+
+      document.getElementById("thead").innerHTML =
+        "<tr>" + cols.map(c => `<th>${escapeHtml(c)}</th>`).join("") + "</tr>";
+
+      document.getElementById("tbody").innerHTML = rows.map(r =>
+        "<tr>" + cols.map(c => `<td>${escapeHtml(r[c] ?? "")}</td>`).join("") + "</tr>"
+      ).join("");
+    }
+
+    function escapeHtml(v) {
+      return String(v).replace(/[&<>"']/g, m => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
+
+    function downloadFile(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function toDelimited(rows, cols, sep) {
+      const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const lines = [cols.map(esc).join(sep)];
+      rows.forEach(r => lines.push(cols.map(c => esc(r[c] ?? "")).join(sep)));
+      return "\uFEFF" + lines.join("\r\n");
+    }
+
+    function formatAuthors(raw, mode) {
+      const list = String(raw || "")
+        .split(/[;,]/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      if (list.length === 0) return "";
+      if (mode === "kci") {
+        return list.length > 3 ? `${list.slice(0, 3).join(", ")} 등` : list.join(", ");
+      }
+      return list.join(", ");
+    }
+
+    function normalizeDoi(raw) {
+      const cleaned = String(raw || "").trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, "");
+      return cleaned ? `https://doi.org/${cleaned}` : "";
+    }
+
+    function resolveRefStyle(row, mode) {
+      if (mode === "kci" || mode === "sci") return mode;
+      return row["학술지구분"] === "KCI" ? "kci" : "sci";
+    }
+
+    function collectGrants(row) {
+      return ["사사번호_1", "사사번호_2", "사사번호_3"]
+        .map(k => String(row[k] ?? "").trim())
+        .filter(Boolean);
+    }
+
+    function buildReferenceLine(row, index, mode, includeGrant) {
+      const style = resolveRefStyle(row, mode);
+      const year = String(row["발행연도"] ?? "").trim();
+      const title = String(row["제목"] ?? "").trim().replace(/\.$/, "");
+      const journal = String(row["학술지"] ?? "").trim();
+      const volIssue = String(row["권(호)"] ?? "").trim();
+      const pages = [row["시작페이지"], row["종료페이지"]]
+        .map(v => String(v ?? "").trim())
+        .filter(Boolean)
+        .join("-");
+      const doi = normalizeDoi(row["DOI"]);
+      const grants = collectGrants(row);
+
+      let citation = "";
+      if (style === "kci") {
+        const authors = formatAuthors(row["총 저자"] || row["제1저자"], "kci");
+        const loc = [volIssue, pages ? `pp. ${pages}` : ""].filter(Boolean).join(", ");
+        citation = [
+          authors,
+          year ? `(${year})` : "",
+          title ? `${title}.` : "",
+          journal ? `*${journal}*` : "",
+          loc ? `${loc}.` : "",
+          doi
+        ].filter(Boolean).join(" ");
+      } else {
+        const authors = formatAuthors(row["총 저자"] || row["제1저자"], "sci");
+        const loc = [volIssue, pages].filter(Boolean).join(", ");
+        citation = [
+          authors,
+          year ? `(${year}).` : "",
+          title ? `${title}.` : "",
+          journal ? `${journal},` : "",
+          loc ? `${loc}.` : "",
+          doi
+        ].filter(Boolean).join(" ");
+      }
+
+      if (includeGrant && grants.length > 0) {
+        const grantText = grants.join(", ");
+        const label = style === "kci" ? `[사사: ${grantText}]` : `[Grant: ${grantText}]`;
+        citation = `${citation} ${label}`.trim();
+      }
+
+      return `${index + 1}. ${citation}`;
+    }
+
+    document.getElementById("csvBtn").addEventListener("click", () => {
+      const cols = COLUMNS.filter(c => selectedCols.has(c));
+      downloadFile("papers_filtered.csv", toDelimited(getFilteredRows(), cols, ","), "text/csv;charset=utf-8;");
+    });
+
+    document.getElementById("txtTsvBtn").addEventListener("click", () => {
+      const cols = COLUMNS.filter(c => selectedCols.has(c));
+      const rows = getFilteredRows();
+      const lines = [
+        cols.join("\t"),
+        ...rows.map(r => cols.map(c => String(r[c] ?? "").replace(/\t/g, " ")).join("\t"))
+      ];
+      downloadFile("papers_filtered.txt", lines.join("\r\n"), "text/plain;charset=utf-8;");
+    });
+
+    document.getElementById("txtRefBtn").addEventListener("click", () => {
+      const rows = getFilteredRows();
+      const mode = document.getElementById("refStyle").value;
+      const includeGrant = document.getElementById("includeGrant").checked;
+      const lines = rows.map((r, i) => buildReferenceLine(r, i, mode, includeGrant));
+      const suffix = includeGrant ? "_with_grant" : "";
+      downloadFile(`references_${mode}${suffix}.txt`, lines.join("\n"), "text/plain;charset=utf-8;");
+    });
+
+    ["yearFrom", "yearTo", "journalType", "keyword"].forEach(id => {
+      document.getElementById(id).addEventListener("input", renderTable);
+      document.getElementById(id).addEventListener("change", renderTable);
+    });
+
+    document.getElementById("resetBtn").addEventListener("click", () => {
+      ["yearFrom", "yearTo", "journalType", "keyword"].forEach(id => document.getElementById(id).value = "");
+      renderTable();
+    });
+
+    fetch("./data/papers.json")
+      .then(r => r.json())
+      .then(data => { papers = data; renderColChecks(); renderTable(); })
+      .catch(() => { document.getElementById("status").textContent = "data/papers.json을 불러오지 못했습니다."; });
+  </script>
+</body>
+</html>
